@@ -1,0 +1,10 @@
+{
+  "detected_box_candidates": 2,
+  "connector_candidates": 1,
+  "schema_entities": 2,
+  "relationships": 1,
+  "sqlite_valid": true,
+  "validation": "SQLite accepted all statements",
+  "transcription": "customers: id*, name, email\norders: id*, customer_id, created_at\norders -> customers: customer_id",
+  "caveat": "Text in this reproducible fixture is supplied explicitly; OCR is an optional Tesseract adapter."
+}

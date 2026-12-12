@@ -1,0 +1,30 @@
+{
+  "entities": [
+    {
+      "name": "customers",
+      "attributes": [
+        "id",
+        "name",
+        "email"
+      ],
+      "primary_key": "id"
+    },
+    {
+      "name": "orders",
+      "attributes": [
+        "id",
+        "customer_id",
+        "created_at"
+      ],
+      "primary_key": "id"
+    }
+  ],
+  "relationships": [
+    {
+      "source": "orders",
+      "target": "customers",
+      "cardinality": "many-to-one",
+      "foreign_key": "customer_id"
+    }
+  ]
+}
