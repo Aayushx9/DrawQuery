@@ -1,31 +1,167 @@
-async function loadConversion() {
-  try {
-    const [schemaResponse, sqlResponse, summaryResponse] = await Promise.all([
-      fetch("./data/sample-schema.json"),
-      fetch("./data/generated.sql"),
-      fetch("./data/conversion-summary.json"),
-    ]);
-    if (![schemaResponse, sqlResponse, summaryResponse].every((response) => response.ok)) {
-      throw new Error("Saved conversion files are unavailable");
+(() => {
+  const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+  const transcript = document.querySelector("#transcript-input");
+  const sample = `customers: id*, name, email\norders: id*, customer_id, created_at\norders -> customers: customer_id`;
+  const imageInput = document.querySelector("#diagram-file");
+  const imagePreview = document.querySelector("#diagram-preview");
+  const sqlNode = document.querySelector("#sql-text");
+  const schemaNode = document.querySelector("#schema-json");
+  const statusNode = document.querySelector("#validation-status");
+  const copyButton = document.querySelector("#copy-sql");
+  const downloadButton = document.querySelector("#download-sql");
+  let sampleData = null;
+  let sampleSql = "";
+  let objectUrl = null;
+  let currentSql = "";
+  let imageIsSample = true;
+
+  function safeName(value, label) {
+    const name = value.trim();
+    if (!/^[\w ]+$/.test(name)) throw new Error(`${label} must use letters, numbers, underscores, or spaces.`);
+    return name;
+  }
+
+  function parseTranscript(text) {
+    const entities = [];
+    const relationships = [];
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.startsWith("#")) continue;
+      const relation = line.match(/^([\w ]+)\s*->\s*([\w ]+)(?:\s*:\s*([\w ]+))?$/);
+      if (relation) {
+        relationships.push({ source: safeName(relation[1], "Relationship source"), target: safeName(relation[2], "Relationship target"), foreign_key: relation[3] ? safeName(relation[3], "Foreign key") : null, cardinality: "many-to-one" });
+        continue;
+      }
+      const entity = line.match(/^([\w ]+)\s*:\s*(.+)$/);
+      if (!entity) throw new Error(`Unrecognized schema line: ${line}`);
+      const name = safeName(entity[1], "Entity name");
+      const rawAttributes = entity[2].split(",").map((item) => item.trim()).filter(Boolean);
+      if (!rawAttributes.length) throw new Error(`${name} needs at least one attribute.`);
+      const attributes = rawAttributes.map((item) => safeName(item.replace(/\*+$/, "").trim(), "Attribute"));
+      if (new Set(attributes).size !== attributes.length) throw new Error(`${name} has duplicate attributes.`);
+      const primaryKeyIndex = rawAttributes.findIndex((item) => item.endsWith("*"));
+      entities.push({ name, attributes, primary_key: primaryKeyIndex >= 0 ? attributes[primaryKeyIndex] : null });
     }
-    const [schema, sql, summary] = await Promise.all([
-      schemaResponse.json(), sqlResponse.text(), summaryResponse.json(),
-    ]);
-    document.querySelector("#schema-output").textContent = JSON.stringify(schema, null, 2);
-    document.querySelector("#sql-output").textContent = sql;
-    document.querySelector("#sql-status").textContent = `${summary.sqlite_valid ? "SQLite validated" : "Validation failed"} · ${summary.validation}`;
-  } catch (error) {
-    document.querySelector("#schema-output").textContent = error.message;
-    document.querySelector("#sql-output").textContent = "Run python -m src.demo to regenerate sample output.";
+    if (!entities.length) throw new Error("Add at least one entity before generating SQL.");
+    const names = new Set(entities.map((entity) => entity.name));
+    if (names.size !== entities.length) throw new Error("Entity names must be unique.");
+    for (const entity of entities) if (entity.primary_key && !entity.attributes.includes(entity.primary_key)) throw new Error(`Invalid primary key in ${entity.name}.`);
+    for (const relation of relationships) {
+      if (!names.has(relation.source) || !names.has(relation.target)) throw new Error("Relationship endpoints must reference declared entities.");
+    }
+    return { entities, relationships };
   }
-}
-loadConversion();
-document.querySelector("#copy-sql")?.addEventListener("click", async (event) => {
-  const code = document.querySelector("#sql-output").textContent;
-  try {
-    await navigator.clipboard.writeText(code);
-    event.currentTarget.textContent = "Copied";
-  } catch {
-    event.currentTarget.textContent = "Select SQL to copy";
+
+  function quote(identifier) { return `"${identifier.replaceAll('"', '""')}"`; }
+
+  function generateSql(schema) {
+    return schema.entities.map((entity) => {
+      const columns = entity.attributes.map((attribute) => {
+        const type = attribute.toLowerCase().endsWith("_id") || attribute.toLowerCase() === "id" ? "INTEGER" : "TEXT";
+        return `    ${quote(attribute)} ${type}${attribute === entity.primary_key ? " PRIMARY KEY" : ""}`;
+      });
+      for (const relation of schema.relationships.filter((item) => item.source === entity.name)) {
+        const foreignKey = relation.foreign_key || `${relation.target.toLowerCase().replaceAll(" ", "_")}_id`;
+        if (!entity.attributes.includes(foreignKey)) columns.push(`    ${quote(foreignKey)} INTEGER`);
+        const target = schema.entities.find((item) => item.name === relation.target);
+        columns.push(`    FOREIGN KEY (${quote(foreignKey)}) REFERENCES ${quote(relation.target)} (${quote(target.primary_key || "id")})`);
+      }
+      return `CREATE TABLE ${quote(entity.name)} (\n${columns.join(",\n")}\n);`;
+    }).join("\n\n");
   }
-});
+
+  function showOutput(schema, sql, isSample) {
+    schemaNode.textContent = JSON.stringify(schema, null, 2);
+    sqlNode.textContent = sql; currentSql = sql;
+    document.querySelector("#entity-count").textContent = `${schema.entities.length} ${schema.entities.length === 1 ? "ENTITY" : "ENTITIES"}`;
+    statusNode.classList.remove("is-error", "is-preview");
+    if (isSample && sampleData) {
+      document.querySelector("#candidate-count").textContent = `${sampleData.detected_box_candidates} BOXES · ${sampleData.connector_candidates} CONNECTOR`;
+      document.querySelector("#cv-status").textContent = "Actual output from the bundled sample, generated by OpenCV in Python.";
+      statusNode.textContent = sampleData.sqlite_valid
+        ? "SQLite accepted all statements · Python in-memory validation of the bundled sample."
+        : `Python sample validation failed · ${sampleData.validation}`;
+    } else {
+      document.querySelector("#candidate-count").textContent = "NOT RUN FOR THIS IMAGE";
+      document.querySelector("#cv-status").textContent = "This static page previews uploaded images only; run the Python app/notebook for OpenCV proposals.";
+      statusNode.classList.add("is-preview");
+      statusNode.textContent = "Browser-side transcript checks passed. SQLite execution was not run for this custom schema.";
+    }
+    copyButton.disabled = false; downloadButton.disabled = false;
+  }
+
+  function showError(error) {
+    statusNode.classList.add("is-error"); statusNode.classList.remove("is-preview");
+    statusNode.textContent = error.message || "Could not build the schema preview.";
+    copyButton.disabled = true; downloadButton.disabled = true; currentSql = "";
+    schemaNode.textContent = "Correct the transcript and try again."; sqlNode.textContent = "No SQL generated.";
+  }
+
+  async function loadSampleOutput() {
+    try {
+      const [summaryResponse, schemaResponse, sqlResponse] = await Promise.all([
+        fetch("./data/conversion-summary.json"), fetch("./data/sample-schema.json"), fetch("./data/generated.sql"),
+      ]);
+      if (![summaryResponse, schemaResponse, sqlResponse].every((response) => response.ok)) throw new Error("Saved Python conversion files are unavailable.");
+      const [summary, schema, sql] = await Promise.all([summaryResponse.json(), schemaResponse.json(), sqlResponse.text()]);
+      sampleData = summary; sampleData.schema = schema; sampleSql = sql;
+      showOutput(schema, sampleSql, true);
+    } catch (error) {
+      statusNode.classList.add("is-error"); statusNode.textContent = `Could not load the saved sample: ${error.message}`;
+    }
+  }
+
+  document.querySelector("#generate-sql").addEventListener("click", () => {
+    try {
+      const schema = parseTranscript(transcript.value);
+      const isSample = imageIsSample && transcript.value.trim() === sample && sampleData !== null;
+      showOutput(isSample ? sampleData.schema : schema, isSample ? sampleSql : generateSql(schema), isSample);
+    } catch (error) { showError(error); }
+  });
+
+  document.querySelector("#reset-sample").addEventListener("click", () => {
+    transcript.value = sample;
+    imageIsSample = true;
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = null;
+    imageInput.value = "";
+    imagePreview.src = "./assets/media/sample-er-sketch.png";
+    imagePreview.alt = "Bundled customers and orders ER diagram";
+    document.querySelector("#preview-badge").textContent = "BUNDLED SAMPLE";
+    document.querySelector("#image-caption").textContent = "The saved Python result detected two box candidates and one connector candidate.";
+    loadSampleOutput();
+  });
+
+  imageInput.addEventListener("change", () => {
+    const file = imageInput.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) { showError(new Error("Choose an image file to preview.")); return; }
+    if (file.size > MAX_IMAGE_BYTES) { showError(new Error("Choose an image no larger than 10 MB for local preview.")); imageInput.value = ""; return; }
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = URL.createObjectURL(file);
+    imageIsSample = false;
+    imagePreview.src = objectUrl; imagePreview.alt = `Local image preview: ${file.name}`;
+    document.querySelector("#preview-badge").textContent = "LOCAL PREVIEW · CV NOT RUN";
+    document.querySelector("#image-caption").textContent = `${file.name} is previewed locally. No boxes or relationships are inferred by this static page.`;
+    document.querySelector("#candidate-count").textContent = "NOT RUN FOR THIS IMAGE";
+    document.querySelector("#cv-status").textContent = "Use the Python app or notebook to run OpenCV on this image.";
+    statusNode.classList.add("is-preview"); statusNode.classList.remove("is-error");
+    statusNode.textContent = "Image preview only. Existing schema/DDL remain tied to the bundled Python sample until you build a new transcript preview.";
+  });
+
+  copyButton.addEventListener("click", async () => {
+    if (!currentSql) return;
+    try { await navigator.clipboard.writeText(currentSql); copyButton.textContent = "Copied"; }
+    catch { sqlNode.focus?.(); copyButton.textContent = "Select SQL to copy"; }
+    window.setTimeout(() => { copyButton.textContent = "Copy"; }, 1800);
+  });
+
+  downloadButton.addEventListener("click", () => {
+    if (!currentSql) return;
+    const blob = new Blob([currentSql.endsWith("\n") ? currentSql : `${currentSql}\n`], { type: "text/sql;charset=utf-8" });
+    const url = URL.createObjectURL(blob); const link = document.createElement("a");
+    link.href = url; link.download = "drawquery-schema.sql"; link.click(); URL.revokeObjectURL(url);
+  });
+
+  loadSampleOutput();
+})();

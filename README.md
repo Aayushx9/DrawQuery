@@ -1,19 +1,26 @@
-# DrawQuery — Diagram to SQL
+![DrawQuery — computer vision proposals and schema-to-SQL tooling](assets/readme/drawquery-banner.svg)
 
-> **Project website: [DrawQuery on GitHub Pages](https://aayushx9.github.io/DrawQuery/)** — verified live (HTTP 200; title matched on 2026-12-12).  
-> Repository: [Aayushx9/DrawQuery](https://github.com/Aayushx9/DrawQuery)
+# DrawQuery · Sketch to Schema
 
-DrawQuery turns a clean ER-style sketch into a starting SQL schema. OpenCV proposes entity-box regions and connector strokes; reviewed text or optional OCR supplies labels; a schema parser emits SQL DDL and validates it with SQLite.
+> **Current public site** (the redesign shown below is local and not deployed): [aayushx9.github.io/DrawQuery](https://aayushx9.github.io/DrawQuery/) · **Repository:** [Aayushx9/DrawQuery](https://github.com/Aayushx9/DrawQuery)
 
-![DrawQuery app after uploading an ER sketch and generating SQLite-validated SQL](assets/screenshots/interactive-demo.png)
+DrawQuery explores an ER-sketch-to-DDL workflow. OpenCV proposes rectangular regions and connector strokes; a reviewed transcript supplies entity names, attributes, keys, and relationships; Python generates DDL and tests the saved sample with SQLite.
 
-## Features and workflow
+![DrawQuery workbench showing the sample sketch, actual OpenCV proposals, reviewed schema, and SQLite-validated SQL](assets/readme/drawquery-interactive-demo.png)
 
-1. Upload an image and detect rectangular entity regions and connector candidates with OpenCV.
-2. Provide or review a transcript; optionally use Tesseract OCR when its Python package and system executable are installed.
-3. Parse entity attributes, primary keys, and explicitly transcribed relationships.
-4. Generate `CREATE TABLE` statements and test them in an in-memory SQLite database.
-5. Inspect geometry proposals, structured schema, SQL, and validation status in the Gradio interface.
+[View the full-page website capture](assets/readme/drawquery-site-final-capture.png)
+
+## Conversion path
+
+![DrawQuery workflow from sketch through OpenCV proposals, reviewed transcript, DDL, and SQLite sample validation](assets/readme/drawquery-workflow.svg)
+
+The bundled `customers` / `orders` fixture yields two box candidates, one connector candidate, and SQLite-accepted DDL. The text is explicitly supplied; the saved result is not OCR output.
+
+## Technology stack
+
+Python, OpenCV, NumPy, Pillow, optional pytesseract/Tesseract, SQLite, and Gradio; the static workbench uses HTML, CSS, and JavaScript for image preview and transcript-to-DDL preview.
+
+![Actual Python OpenCV proposals on the bundled ER sketch](assets/plots/sketch-detection.png)
 
 ## Run locally
 
@@ -21,24 +28,18 @@ DrawQuery turns a clean ER-style sketch into a starting SQL schema. OpenCV propo
 python -m venv .venv
 # Activate the environment, then:
 python -m pip install -r requirements.txt
-python -m src.demo                 # run the bundled reproducible sketch example
-python -m src.app                  # launch at http://127.0.0.1:7860
+python -m src.demo                 # generate the actual CV/SQLite sample outputs
+python -m src.app                  # image + transcript UI at http://127.0.0.1:7860
 python -m pytest -q
+python -m http.server 8000 --directory docs   # static website at localhost:8000
 ```
 
-For OCR, install the separate Tesseract executable for your OS. The bundled sample uses an explicit transcript and does not depend on OCR.
+The static workbench previews an uploaded image and builds a restricted SQL preview from edited transcript text. It does not run OpenCV or SQLite on arbitrary browser input. The sample's detection overlay and SQLite status are saved outputs from Python.
 
-## Notebook
+## Notebook, conventions, and known issue
 
-- Full executable notebook: [`notebooks/FULL_NOTEBOOK_DrawQuery.ipynb`](notebooks/FULL_NOTEBOOK_DrawQuery.ipynb)
-- [Google Colab link — pending upload of this notebook to the repository](https://colab.research.google.com/github/Aayushx9/DrawQuery/blob/main/notebooks/FULL_NOTEBOOK_DrawQuery.ipynb)
+- [Full executable notebook](notebooks/FULL_NOTEBOOK_DrawQuery.ipynb) · [Open in Colab](https://colab.research.google.com/github/Aayushx9/DrawQuery/blob/main/notebooks/FULL_NOTEBOOK_DrawQuery.ipynb)
+- [Compact walkthrough](notebooks/demo.ipynb)
+- Supported transcript: `customers: id*, name` and `orders -> customers: customer_id`. OCR requires both `pytesseract` and the separate Tesseract executable.
 
-The notebook uses the project modules and launches the same Gradio UI. Its Colab tunnel is a temporary session demo.
-
-## Results and limitations
-
-The bundled sketch produces two entity-box candidates and one connector candidate; the supplied transcript describes the `customers` / `orders` relationship and produces SQLite-valid DDL. CV geometry alone does not infer semantic relationships. Handwriting, poor contrast, ambiguous cardinality, and unrecognized labels require correction. This is an OpenCV/transcript/SQLite prototype, not a Vision Transformer or a guaranteed sub-three-second system.
-
-## Credits and license
-
-The sample diagram is a project fixture; no external training dataset is used. No project license has been selected. GitHub Pages displays static project material and does not run the Python conversion pipeline.
+**Known source issue:** the Python SQL generator does not safely escape arbitrary identifiers; a crafted attribute can inject additional DDL into its `executescript` validation. Avoid untrusted transcripts in the Python path until identifiers are allowlisted/escaped. The browser preview rejects punctuation in identifiers and does not claim SQLite validation for custom input. No ViT, arbitrary retrieval backend, or external dataset is included. **Author:** Aayush Bharadwaj. No project license is selected.
