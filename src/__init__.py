@@ -1,1 +1,0 @@
-"""DrawQuery Python package."""

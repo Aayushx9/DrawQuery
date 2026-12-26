@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DrawQuery: from sketch to schema</title><link rel="stylesheet" href="styles.css"></head><body>
+<a class="skip" href="#main">Skip to content</a>
+<nav aria-label="Sections"><a href="#try">Examples</a><a href="#method">Method</a><a href="#results">Results</a><a href="#app">App</a><a href="#limits">Limits</a></nav>
+<main id="main"><header><h1>Draw the boxes.<br>Get the SQL.</h1><p>DrawQuery reads a boxes-and-lines entity relationship diagram with computer vision and offline OCR, proposes a schema you can edit, and checks it in SQLite.</p></header>
+<section id="try"><h2>From drawing to tables</h2><p>Both diagrams are synthetic with shaky strokes. The overlay and SQL are the real output of the pipeline on them.</p>
+<div class="seg" id="examples" role="group" aria-label="Example diagram"></div><div class="seg" id="views" role="group" aria-label="View"></div>
+<div class="two"><img id="img" src="assets/keys.png" alt="Entity relationship diagram" width="1000" height="700"><pre id="sql" tabindex="0"></pre></div><p id="warn" aria-live="polite"></p></section>
+<section id="method"><h2>How it reads a diagram</h2><ol><li>Straighten and enlarge the image.</li><li>Find enclosed rectangles: these are entities.</li><li>Remove them. Strokes touching two boxes are relationships.</li><li>Read names, markers and 1 or N labels with pretrained OCR.</li><li>Apply key rules. Say what is uncertain instead of guessing silently.</li><li>Generate SQL from validated names only, and create it in a throwaway SQLite database.</li></ol></section>
+<section id="results"><h2>Where it works and where it breaks</h2><p>Share of synthetic diagrams reproduced exactly: every entity, attribute and key. All text is printed, so this says nothing about real handwriting.</p><div id="bars"></div></section>
+<section id="app"><h2>The application</h2><p>This page is static. Upload or draw your own diagram in the Gradio app, run locally or from the notebook.</p><img src="assets/app-results.png" alt="DrawQuery application showing detected boxes, editable schema and SQL" loading="lazy">
+<pre tabindex="0">pip install -r requirements.txt
+python app.py</pre><p><a href="https://colab.research.google.com/github/Aayushx9/DrawQuery/blob/main/notebooks/project_experiment.ipynb">Open the notebook in Colab</a> · <a href="https://github.com/Aayushx9/DrawQuery">Source on GitHub</a></p></section>
+<section id="limits"><h2>Limits</h2><p>Very shaky lines defeat box detection. Crossing or touching connectors are not read. Chen notation, composite foreign keys and real handwriting are unsupported or untested. No model was trained and no language model is used.</p></section></main>
+<script src="data.js"></script><script src="script.js"></script></body></html>
