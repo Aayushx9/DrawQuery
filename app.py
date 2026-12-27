@@ -1,61 +1,75 @@
-"""DrawQuery Gradio app. Run: python app.py"""
+"""UXPosed Gradio app. Run: python app.py"""
+import json
+import tempfile
+from collections import Counter
 from pathlib import Path
 import gradio as gr
-from src.core.pipeline import analyse, generate, relationships
+from src.core.audit import audit, to_markdown
+from src.processing.fetch import fetch, enabled
 
-DATA = Path(__file__).parent / "data"
+EXAMPLE = (Path(__file__).parent / "data/example.html").read_text()
+COLUMNS = ["severity", "category", "confidence", "basis", "evidence", "selector", "why", "fix"]
 
-def read(image):
-    if image is None:
-        raise gr.Error("Upload an image, draw a diagram or load an example first.")
-    if isinstance(image, dict):
-        image = image.get("composite")
+def read_upload(path):
+    if not path:
+        return gr.update()
+    p = Path(path)
+    if p.stat().st_size > 2_000_000:
+        raise gr.Error("File is larger than 2 MB.")
+    return p.read_text(errors="replace")
+
+def load_url(url):
     try:
-        r = analyse(image)
+        return fetch(url)
     except ValueError as e:
         raise gr.Error(str(e))
-    notes = "\n".join(f"- {w}" for w in r["warnings"]) or "No ambiguities were detected. Still check names and keys."
-    return (r["overlay"], "### Please check\n" + notes, r["text"], *build_sql(r["text"]))
 
-def build_sql(text):
+def export(text, suffix):
+    f = tempfile.NamedTemporaryFile("w", suffix=suffix, delete=False, encoding="utf-8")
+    f.write(text); f.close()
+    return f.name
+
+def analyse(html, use_model, threshold):
     try:
-        sql, info, path, tables = generate(text)
+        r = audit(html, use_model, float(threshold))
     except ValueError as e:
-        return f"**Not valid:** {e}", "", None, []
-    status = f"SQLite accepted {info['tables']} tables and {info['foreign_keys']} foreign keys."
-    return status, sql, path, [list(r) for r in relationships(tables)]
+        raise gr.Error(str(e))
+    if not r["findings"]:
+        return (f"No patterns found in {r['blocks']} text blocks. This does not certify the page: "
+                "layout, images and script-driven behaviour are not analysed."), [], None, None
+    cats = ", ".join(f"{k} ({v})" for k, v in Counter(f["category"] for f in r["findings"]).most_common())
+    text = (f"### {len(r['findings'])} findings for review\nHigh {r['counts'].get('high', 0)}, "
+            f"medium {r['counts'].get('medium', 0)}, low {r['counts'].get('low', 0)}. {cats}.")
+    rows = [[f[c] for c in COLUMNS] for f in r["findings"]]
+    return text, rows, export(to_markdown(r), ".md"), export(json.dumps(r, indent=2), ".json")
 
 def build():
-    with gr.Blocks(title="DrawQuery") as demo:
-        gr.Markdown("# DrawQuery\nTurn a boxes-and-lines ER diagram into SQL. Draw each entity as a rectangle with its name on top, "
-                    "attributes inside, `PK`/`FK` markers, and `1`/`N` beside lines. Neat, level, printed lettering works best.")
+    with gr.Blocks(title="UXPosed") as demo:
+        gr.Markdown("# UXPosed\nFind wording and markup that may pressure or mislead people. "
+                    "Page scripts are never run. Treat findings as leads to check.")
         with gr.Row():
             with gr.Column():
-                with gr.Tab("Upload"):
-                    upload = gr.Image(type="pil", label="Diagram image", sources=["upload", "clipboard"])
-                    read_upload = gr.Button("Read diagram", variant="primary")
-                    with gr.Row():
-                        ex1 = gr.Button("Example: PK and FK")
-                        ex2 = gr.Button("Example: 1 and N")
-                with gr.Tab("Draw"):
-                    sketch = gr.Sketchpad(type="pil", label="Freehand (experimental)", canvas_size=(1000, 700))
-                    read_sketch = gr.Button("Read drawing", variant="primary")
-                detected = gr.Image(label="Detected boxes and links", interactive=False)
-                notes = gr.Markdown()
-            with gr.Column():
-                schema = gr.Textbox(label="Interpreted schema (edit me)", lines=16, max_lines=30)
-                update = gr.Button("Regenerate SQL from schema")
-                status = gr.Markdown("The schema and SQL appear here.")
-                sql = gr.Code(label="SQL", language="sql")
-                download = gr.File(label="Download .sql")
-                links = gr.Dataframe(headers=["table", "column", "references", "key"], label="Relationships", interactive=False)
-        outputs = [detected, notes, schema, status, sql, download, links]
-        ex1.click(lambda: str(DATA / "example_keys.png"), None, upload)
-        ex2.click(lambda: str(DATA / "example_cardinality.png"), None, upload)
-        read_upload.click(read, upload, outputs)
-        read_sketch.click(read, sketch, outputs)
-        update.click(build_sql, schema, [status, sql, download, links])
+                upload = gr.File(label="Upload an HTML file", file_types=[".html", ".htm"], type="filepath")
+                html = gr.Code(label="HTML source", language="html", lines=14, max_lines=18)
+                example = gr.Button("Load example page")
+                with gr.Accordion("Fetch from a URL", open=False):
+                    url = gr.Textbox(label="Page URL", interactive=enabled(),
+                                     placeholder="https://..." if enabled() else "Disabled. Set UXPOSED_ALLOW_FETCH=1 to enable.")
+                    get = gr.Button("Fetch HTML", interactive=enabled())
+                use_model = gr.Checkbox(True, label="Also use the text classifier")
+                threshold = gr.Slider(0.5, 0.99, 0.8, step=0.01, label="Classifier threshold")
+                run = gr.Button("Audit page", variant="primary")
+            with gr.Column(scale=2):
+                summary = gr.Markdown("Upload, paste or load a page, then run the audit.")
+                table = gr.Dataframe(headers=COLUMNS, interactive=False, wrap=True)
+                with gr.Row():
+                    md = gr.File(label="Report (Markdown)")
+                    js = gr.File(label="Report (JSON)")
+        upload.change(read_upload, upload, html)
+        example.click(lambda: EXAMPLE, None, html)
+        get.click(load_url, url, html)
+        run.click(analyse, [html, use_model, threshold], [summary, table, md, js])
     return demo
 
 if __name__ == "__main__":
-    build().queue().launch(max_file_size="8mb")
+    build().queue().launch(max_file_size="2mb")
